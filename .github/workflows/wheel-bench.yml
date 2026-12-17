@@ -1,0 +1,56 @@
+name: WheelBench macOS ARM64
+on:
+  workflow_dispatch:
+    inputs:
+      server:
+        description: Build server (Intel cross-build skips launch test)
+        type: choice
+        default: macos-26
+        options: [macos-26, macos-15-intel]
+permissions:
+  contents: read
+jobs:
+  bench:
+    runs-on: ${{ inputs.server == 'macos-15-intel' && 'macos-15-intel' || 'macos-26' }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Extract and verify SDK
+        run: |
+          unzip -q WheelBench-source.zip -d "$RUNNER_TEMP/bench"
+          cd "$RUNNER_TEMP/bench"
+          echo '24befb969fc678d8535859285b1b159f966a594e56a873f38976074b4d362dd7  sdk/lib/libRotaryWheel.dylib' | shasum -a 256 -c -
+      - uses: jurplel/install-qt-action@v4
+        with:
+          version: '6.8.3'
+          host: mac
+          target: desktop
+          arch: clang_64
+      - name: Build and bundle
+        run: |
+          src="$RUNNER_TEMP/bench"
+          build="$RUNNER_TEMP/bench-build"
+          cmake -S "$src" -B "$build" -G "Unix Makefiles" -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$QT_ROOT_DIR" -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=15.0
+          cmake --build "$build" --parallel 3
+          app="$build/WheelBench.app"
+          exe="$app/Contents/MacOS/WheelBench"
+          lib="$app/Contents/Frameworks/libRotaryWheel.dylib"
+          cmp "$src/sdk/lib/libRotaryWheel.dylib" "$lib"
+          "$QT_ROOT_DIR/bin/macdeployqt" "$app" -verbose=2 -codesign=-
+          codesign --force --deep --sign - "$app"
+          codesign --verify --deep --strict "$app"
+          test "$(lipo -archs "$exe")" = arm64
+          test "$(lipo -archs "$lib")" = arm64
+          otool -L "$exe" | grep 'libRotaryWheel.dylib'
+          if [[ "$(uname -m)" == arm64 ]]; then
+            QT_QPA_PLATFORM=offscreen QT_QPA_PLATFORM_PLUGIN_PATH="$QT_ROOT_DIR/plugins/platforms" "$exe" --check
+          else
+            echo "::notice::Intel cross-build, ARM64 launch test skipped"
+          fi
+          ditto -c -k --sequesterRsrc --keepParent "$app" WheelBench.app.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: WheelBench-macOS-arm64
+          path: WheelBench.app.zip
+          if-no-files-found: error
