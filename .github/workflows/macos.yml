@@ -1,10 +1,24 @@
 name: macOS ARM64 SDK
-on: workflow_dispatch
+on:
+  workflow_dispatch:
+    inputs:
+      server:
+        description: Build Server
+        required: true
+        type: choice
+        default: 'ARM64 Native (macos-26)'
+        options:
+          - 'ARM64 Native (macos-26)'
+          - 'Intel Cross (macos-15-intel)'
 permissions:
   contents: read
 jobs:
   build:
-    runs-on: macos-26
+    name: ${{ inputs.server }}
+    runs-on: ${{ inputs.server == 'Intel Cross (macos-15-intel)' && 'macos-15-intel' || 'macos-26' }}
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@v4
       - name: Extract SDK source
@@ -24,17 +38,30 @@ jobs:
               except (OSError, ValueError) as error:
                   raise SystemExit(f'Invalid SDK source {name}: {error}')
           PY
-      - name: Build and test macOS ARM64
+      - name: Run simulated drive and Python tests on the host architecture
         run: |
-          cmake -S "$RUNNER_TEMP/rotary/sdk" -B "$RUNNER_TEMP/rotary/build" -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=15.0
-          cmake --build "$RUNNER_TEMP/rotary/build" --config Release
-          ctest --test-dir "$RUNNER_TEMP/rotary/build" -C Release --output-on-failure --timeout 60
-      - name: Verify SDK
+          root="$RUNNER_TEMP/rotary"
+          arch="$(uname -m)"
+          echo "Test architecture: $arch"
+          cmake -S "$root/sdk" -B "$root/$arch" -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_OSX_ARCHITECTURES="$arch" -DCMAKE_OSX_DEPLOYMENT_TARGET=15.0 -DBUILD_TESTING=ON
+          cmake --build "$root/$arch" --config Release
+          ctest --test-dir "$root/$arch" -C Release --output-on-failure --no-tests=error --timeout 60
+          cmake --install "$root/$arch" --config Release --prefix "$root/test-install"
+          python3 "$root/sdk/examples/wheel.py" "$root/test-install/lib/libRotaryWheel.dylib"
+      - name: Cross-compile ARM64 on Intel
+        if: inputs.server == 'Intel Cross (macos-15-intel)'
         run: |
-          cmake --install "$RUNNER_TEMP/rotary/build" --config Release --prefix dist-macos-arm64
+          root="$RUNNER_TEMP/rotary"
+          test "$(uname -m)" = x86_64
+          cmake -S "$root/sdk" -B "$root/arm64" -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=15.0 -DBUILD_TESTING=OFF
+          cmake --build "$root/arm64" --config Release
+      - name: Install and verify ARM64 SDK
+        run: |
+          cmake --install "$RUNNER_TEMP/rotary/arm64" --config Release --prefix dist-macos-arm64
           test -s dist-macos-arm64/include/RotaryWheel.h
           test "$(lipo -archs dist-macos-arm64/lib/libRotaryWheel.dylib)" = arm64
-          python3 "$RUNNER_TEMP/rotary/sdk/examples/wheel.py" "$PWD/dist-macos-arm64/lib/libRotaryWheel.dylib"
       - uses: actions/upload-artifact@v4
         with:
           name: RotaryWheelSDK-macOS-arm64
