@@ -1,0 +1,44 @@
+name: macOS ARM64 SDK
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Extract SDK source
+        run: |
+          archive=RotaryWheelSDK-macOS-source.zip
+          test -f "$archive" || { echo "::error::Missing $archive in repository root"; exit 1; }
+          unzip -q "$archive" 'sdk/*' -d "$RUNNER_TEMP/rotary"
+          cd "$RUNNER_TEMP/rotary/sdk"
+          python3 - <<'PY'
+          from pathlib import Path
+          for name in ('CMakeLists.txt', 'include/RotaryWheel.h', 'src/wheel.cpp',
+                       'src/serial.h', 'tests/check.cpp', 'examples/wheel.py'):
+              try:
+                  content = Path(name).read_text(encoding='utf-8-sig')
+                  if not content.strip() or chr(0) in content:
+                      raise ValueError('empty or binary file')
+              except (OSError, ValueError) as error:
+                  raise SystemExit(f'Invalid SDK source {name}: {error}')
+          PY
+      - name: Build and test macOS ARM64
+        run: |
+          cmake -S "$RUNNER_TEMP/rotary/sdk" -B "$RUNNER_TEMP/rotary/build" -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=15.0
+          cmake --build "$RUNNER_TEMP/rotary/build" --config Release
+          ctest --test-dir "$RUNNER_TEMP/rotary/build" -C Release --output-on-failure --timeout 60
+      - name: Verify SDK
+        run: |
+          cmake --install "$RUNNER_TEMP/rotary/build" --config Release --prefix dist-macos-arm64
+          test -s dist-macos-arm64/include/RotaryWheel.h
+          test "$(lipo -archs dist-macos-arm64/lib/libRotaryWheel.dylib)" = arm64
+          python3 "$RUNNER_TEMP/rotary/sdk/examples/wheel.py" "$PWD/dist-macos-arm64/lib/libRotaryWheel.dylib"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: RotaryWheelSDK-macOS-arm64
+          path: |
+            dist-macos-arm64/include/RotaryWheel.h
+            dist-macos-arm64/lib/libRotaryWheel.dylib
+          if-no-files-found: error
